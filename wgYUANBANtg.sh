@@ -11,6 +11,34 @@ NC='\033[0m'
 TG_BOT_TOKEN="${1:-}"
 TG_CHAT_ID="${2:-}"
 
+function resolveTelegramIp() {
+    local ip=""
+
+    # 1. 优先通过 223.5.5.5 DoH 查询 A 记录，不修改任何系统 DNS
+    if command -v curl &>/dev/null; then
+        local doh_json
+        doh_json=$(curl -4 -fsSL --max-time 6 \
+            -H "accept: application/dns-json" \
+            "https://223.5.5.5/resolve?name=api.telegram.org&type=A" 2>/dev/null || true)
+        ip=$(echo "${doh_json}" | grep -oE '"data"[[:space:]]*:[[:space:]]*"([0-9]{1,3}\.){3}[0-9]{1,3}"' | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n 1 || true)
+    fi
+
+    # 2. 若 DoH 不可用，直接向 223.5.5.5 查询（不改系统配置）
+    if [[ -z "${ip}" ]] && command -v dig &>/dev/null; then
+        ip=$(dig +short +time=3 +tries=2 -4 @223.5.5.5 api.telegram.org A 2>/dev/null | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$' | head -n 1 || true)
+    fi
+
+    if [[ -z "${ip}" ]] && command -v nslookup &>/dev/null; then
+        ip=$(nslookup -timeout=3 api.telegram.org 223.5.5.5 2>/dev/null | awk '/^Address: / {print $2}' | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$' | tail -n 1 || true)
+    fi
+
+    # 3. 最后尝试走系统默认解析器
+    if [[ -z "${ip}" ]] && command -v getent &>/dev/null; then
+        ip=$(getent ahostsv4 api.telegram.org 2>/dev/null | awk '{print $1}' | head -n 1 || true)
+    fi
+
+    echo "${ip}"
+}
 
 function sendTelegramConf() {
     local CONF_FILE="$1"
@@ -30,9 +58,6 @@ function sendTelegramConf() {
         return 1
     fi
 
-    rm -f /etc/resolv.conf 2>/dev/null || true
-    printf "nameserver 1.1.1.2\nnameserver 1.1.1.3\nnameserver 8.8.8.8\n" > /etc/resolv.conf
-
     local CONF_CONTENT
     CONF_CONTENT=$(cat "${CONF_FILE}")
     CONF_CONTENT="${CONF_CONTENT//&/&amp;}"
@@ -42,8 +67,19 @@ function sendTelegramConf() {
     local TEXT_MSG
     TEXT_MSG="<code>${CONF_CONTENT}</code>"
 
+    local TG_IP
+    TG_IP=$(resolveTelegramIp)
+
+    local RESOLVE_ARGS=()
+    if [[ -n "${TG_IP}" ]]; then
+        echo "Resolved api.telegram.org -> ${TG_IP} via 223.5.5.5 (without modifying system DNS)"
+        RESOLVE_ARGS=(--resolve "api.telegram.org:443:${TG_IP}")
+    else
+        echo -e "${ORANGE}Could not pre-resolve api.telegram.org via 223.5.5.5; trying standard curl...${NC}"
+    fi
+
     local RESP
-    RESP=$(curl -4 -sS -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+    RESP=$(curl -4 -sS "${RESOLVE_ARGS[@]}" -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
         --data-urlencode "chat_id=${TG_CHAT_ID}" \
         --data-urlencode "text=${TEXT_MSG}" \
         --data-urlencode "parse_mode=HTML")
@@ -497,7 +533,6 @@ function manageMenu() {
 }
 
 initialCheck
-ensureSystemDns
 
 if [[ -e /etc/wireguard/params ]]; then
     source /etc/wireguard/params
