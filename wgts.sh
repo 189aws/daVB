@@ -11,17 +11,6 @@ NC='\033[0m'
 TG_BOT_TOKEN="${1:-}"
 TG_CHAT_ID="${2:-}"
 
-function ensureSystemDns() {
-    echo "Configuring DNS..."
-    resolvectl dns ens5 1.1.1.2 1.1.1.3 2>/dev/null || true
-    resolvectl dns enX0 1.1.1.2 1.1.1.3 2>/dev/null || true
-    resolvectl dns eth0 1.1.1.2 1.1.1.3 2>/dev/null || true
-    systemctl restart systemd-resolved 2>/dev/null || true
-    resolvectl status 2>/dev/null || true
-
-    rm -f /etc/resolv.conf 2>/dev/null || true
-    printf "nameserver 1.1.1.2\nnameserver 1.1.1.3\nnameserver 8.8.8.8\n" > /etc/resolv.conf
-}
 
 function sendTelegramConf() {
     local CONF_FILE="$1"
